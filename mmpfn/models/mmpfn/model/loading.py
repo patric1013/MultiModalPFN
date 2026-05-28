@@ -1,5 +1,12 @@
 #  Copyright (c) Prior Labs GmbH 2025.
 
+"""Checkpoint loading utilities for MMPFN/TabPFN models.
+
+这个文件负责把 checkpoint 中保存的 config、权重和损失函数重新组装成 PyTorch 模型。
+如果使用 `download=True`，它也包含从 HuggingFace/URL 下载权重的逻辑。
+当前项目通常使用本地 `parameters/*.ckpt` 文件。
+"""
+
 from __future__ import annotations
 
 import dataclasses
@@ -45,6 +52,8 @@ class ModelVersion(str, Enum):
 
 @dataclass
 class ModelSource:
+    """Metadata for a downloadable model family."""
+
     repo_id: str
     default_filename: str
     filenames: list[str]

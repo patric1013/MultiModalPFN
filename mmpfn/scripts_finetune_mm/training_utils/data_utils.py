@@ -1,3 +1,10 @@
+"""DataLoader utilities for MMPFN fine-tuning.
+
+MMPFN/TabPFN 的训练方式和普通深度学习略有不同：
+每个 batch 不是一批互相独立的样本，而是一次“小型任务”：
+一部分样本作为上下文训练集，另一部分样本作为当前要预测/计算 loss 的测试集。
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -14,11 +21,12 @@ if TYPE_CHECKING:
 
 
 class ImageTabularDataset(Dataset):
-    """Tabular dataset.
+    """Dataset that repeatedly creates train/test splits for in-context fine-tuning.
 
-    This class is used to load tabular data.
-
-    Here one sample is equal to one split of the data.
+    Here one dataset item is not one original row. Instead, one item is one
+    cross-validation split containing:
+    - `X_train` / `image_train` / `y_train`: context samples.
+    - `X_test` / `image_test` / `y_test`: samples used to compute the loss.
 
     Arguments:
     ----------
@@ -70,7 +78,11 @@ class ImageTabularDataset(Dataset):
         stratify_split: bool,
         seed: int,
     ):
-        """Endless generator for splits to perform repeated cross-validation."""
+        """Endless generator for splits to perform repeated cross-validation.
+
+        这个生成器会一直 yield `(train_idx, test_idx)`。
+        DataLoader 需要多少个 step，就从这里取多少次 split。
+        """
         rng = np.random.RandomState(seed)
         splitter = StratifiedKFold if stratify_split else KFold
 
@@ -98,11 +110,13 @@ class ImageTabularDataset(Dataset):
                 yield from splits
 
     def __getstate__(self):
+        # Python 不能直接 pickle generator；多进程 DataLoader 序列化时先把它删掉。
         state = self.__dict__.copy()
         del state["_splits_generator"]
         return state
 
     def __setstate__(self, state):
+        # 反序列化后重新创建 split generator，保证 worker 中还能继续取 split。
         self.__dict__.update(state)
         self._splits_generator = self.splits_generator(
             X_train=self.X_train,
@@ -125,6 +139,7 @@ class ImageTabularDataset(Dataset):
         train_idx, test_idx = self.get_splits()
 
         # Correct for equal batch size
+        # KFold 在样本数不能整除时会产生略大/略小的 fold；这里修正成稳定大小。
         if self.X_train is None:
             expected_test_size = len(self.image_train) // self.cross_val_splits
         else:
@@ -195,6 +210,7 @@ def get_data_loader(
     DataLoader
         Data loader.
     """
+    # 训练代码统一使用 torch.Tensor；这里兼容 pandas/numpy/torch 三种输入。
     if X_train is not None:
         X_train = (
             torch.tensor(X_train.copy().values).float()
@@ -222,6 +238,7 @@ def get_data_loader(
 
     return DataLoader(
         dataset,
+        # 注意这里 shuffle=False，因为每个 item 内部已经通过 KFold 随机切分。
         batch_size=batch_size,
         shuffle=False,
         num_workers=0, # num_workers,

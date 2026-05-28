@@ -1,4 +1,10 @@
-"""Module that defines different ways to run inference with TabPFN."""
+"""Module that defines different ways to run inference with MMPFN/TabPFN.
+
+初学者阅读提示：
+这里的 “inference engine” 可以理解为 predict 阶段的执行策略。
+不同策略的差别在于：fit 阶段缓存多少东西，predict 阶段临时计算多少东西。
+缓存越多通常越快，但会占用更多内存/显存。
+"""
 
 #  Copyright (c) Prior Labs GmbH 2025.
 
@@ -67,6 +73,7 @@ class InferenceEngine(ABC):
         """Iterate over the outputs of the model.
 
         One for each ensemble configuration that was used to initialize the executor.
+        对每个 ensemble config，都会 yield 一次模型输出 logits 和对应配置。
 
         Args:
             X: The input data to make predictions on.
@@ -124,6 +131,7 @@ class InferenceEngineOnDemand(InferenceEngine):
             save_peak_mem: Whether to save peak memory usage.
         """
         # We save it as a static seed to be reproducible across predicts
+        # 每次 predict 都重新做预处理，所以保存一个静态随机种子保证多次调用结果一致。
         static_seed = rng.integers(0, 2**31)
         return cls(
             X_train=X_train,
@@ -146,6 +154,7 @@ class InferenceEngineOnDemand(InferenceEngine):
         device: torch.device,
         autocast: bool,
     ) -> Iterator[tuple[torch.Tensor, EnsembleConfig]]:
+        # 低内存模式：每次 predict 时才对训练集和测试集一起做预处理。
         rng = np.random.default_rng(self.static_seed)
         itr = fit_preprocessing(
             configs=self.ensemble_configs,
@@ -164,9 +173,11 @@ class InferenceEngineOnDemand(InferenceEngine):
         for config, preprocessor, X_train, y_train, cat_ix in itr:
             X_train = torch.as_tensor(X_train, dtype=torch.float32, device=device)  # noqa: PLW2901
 
+            # 测试数据必须使用当前 ensemble config 对应的 preprocessor。
             X_test = preprocessor.transform(X).X
             X_test = torch.as_tensor(X_test, dtype=torch.float32, device=device)
 
+            # TabPFN 风格输入：训练上下文和测试样本拼在同一个序列里。
             X_full = torch.cat([X_train, X_test], dim=0).unsqueeze(1)
             y_train = torch.as_tensor(y_train, dtype=torch.float32, device=device)  # type: ignore  # noqa: PLW2901
 
@@ -190,6 +201,7 @@ class InferenceEngineOnDemand(InferenceEngine):
                 torch.autocast(device.type, enabled=autocast),
                 torch.inference_mode(),
             ):
+                # single_eval_pos 告诉模型：前 len(y_train) 个位置是上下文，后面是待预测样本。
                 output = self.model(
                     *(style, X_full, y_train),
                     only_return_standard_out=True,
@@ -256,6 +268,7 @@ class InferenceEngineCachePreprocessing(InferenceEngine):
         Returns:
             The prepared inference engine.
         """
+        # 中等缓存模式：fit 阶段先把每个 ensemble 的训练集预处理结果缓存下来。
         itr = fit_preprocessing(
             configs=ensemble_configs,
             X_train=X_train,

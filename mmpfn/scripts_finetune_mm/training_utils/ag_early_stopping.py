@@ -1,5 +1,10 @@
 """Copy the adaptive early stopping code from AutoGluon.
 
+初学者阅读提示：
+早停的目标是“验证集很久没有变好时停止训练”。
+这里的 patience 不是固定值，而是会随着最佳轮次变大而自动变大：
+训练越久才达到最佳，说明模型还可能需要更长时间继续探索。
+
 Ref: https://github.com/autogluon/autogluon/blob/master/core/src/autogluon/core/utils/early_stopping.py#L13
 """
 
@@ -73,6 +78,8 @@ class AdaptiveES:
         return cur_round - self.best_round >= self.patience
 
     def _update_patience(self, best_round):
+        # patience = best_round * adaptive_rate + adaptive_offset，
+        # 然后限制在 [min_patience, max_patience] 区间内。
         return min(
             self.max_patience,
             (

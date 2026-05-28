@@ -1,5 +1,11 @@
 #  Copyright (c) Prior Labs GmbH 2025.
 
+"""Small feed-forward network used inside Transformer layers.
+
+每个 Transformer block 通常由 Attention + MLP 组成。
+Attention 负责信息交换，MLP 负责对每个 token 的表示做非线性变换。
+"""
+
 from __future__ import annotations
 
 from enum import Enum

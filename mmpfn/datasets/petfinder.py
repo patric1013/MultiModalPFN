@@ -1,3 +1,9 @@
+"""PetFinder adoption dataset adapter for MMPFN experiments.
+
+这个数据集同时使用宠物表格信息、第一张宠物图片和描述文本。
+`get_embeddings()` 可以只生成 image embedding、只生成 text embedding，或把两者拼接成 all。
+"""
+
 from __future__ import annotations
 
 import os
@@ -19,6 +25,7 @@ from transformers import AutoTokenizer, AutoModel
 
 
 class PetfinderDataset(Dataset):
+    """Load PetFinder table, image paths and text/image embeddings."""
     
     def __init__(
         self, 
@@ -38,6 +45,7 @@ class PetfinderDataset(Dataset):
         num_features = list(set(col_features) - set(self.cat_features))
         
         table_path = os.path.join(data_path, "train/train.csv")
+        # 这里只取每只宠物的第 1 张图片，避免每个样本图片数不同带来复杂 padding。
         images = [f for f in os.listdir(os.path.join(data_path, "train_images")) if f.endswith(".jpg")]
         
         self.df = pd.read_csv(table_path)
@@ -65,11 +73,13 @@ class PetfinderDataset(Dataset):
         self.y = self.target_encoder.fit_transform(self.df[col_target])
         
         # self.x = torch.from_numpy(self.df[col_features].values).float()
+        # 类别特征 ordinal 编码后与数值特征拼接，得到最终表格输入。
         self.encoder = OrdinalEncoder()
         self.x = self.encoder.fit_transform(self.df[self.cat_features])
         self.x = pd.concat([pd.DataFrame(self.x, columns=self.cat_features), self.df[num_features]], axis=1).values
         
     def get_images(self, img_size=14*24):
+        """Read the first image of each pet and normalize it to [0, 1]."""
         # image size must be a multiple of 14
         self.images = []
         
@@ -101,6 +111,13 @@ class PetfinderDataset(Dataset):
         batch_size=16, 
         multimodal_type='all' # image, text
     ):
+        """Load or compute image/text embeddings according to `multimodal_type`.
+
+        `multimodal_type`:
+        - "image": only DINO image embeddings.
+        - "text": only transformer text embeddings.
+        - "all": concatenate image and text tokens along the token dimension.
+        """
         model_name = 'dinov2'
         # model_name = 'dinov3'
         path = f'embeddings/petfinder/petfinder_{multimodal_type}_{model_name}.pt'
@@ -111,6 +128,7 @@ class PetfinderDataset(Dataset):
         else:
             local_image = True
             if multimodal_type == 'image' or multimodal_type == 'all':
+                # 图像分支：用 DINOv2 把图片转换成视觉 token。
                 if local_image:
                     image_encoder = vit_base(patch_size=14, img_size=518, init_values=1.0, num_register_tokens=0, block_chunks=0)
                     image_model_path = f"{Path().absolute()}/parameters/dinov2_vitb14_pretrain.pth"
@@ -125,6 +143,7 @@ class PetfinderDataset(Dataset):
                 with torch.no_grad():
                     all_image_embeddings = []
                     for i in range(0, self.images.shape[0], batch_size):
+                        # [B, N, C, H, W] -> [B*N, C, H, W] -> [B, N, hidden_dim]
                         batch = self.images[i:i+batch_size].to("cuda", non_blocking=True) # Grab a batch of shape [B, N, H, W, C]
                         batch = batch.view(-1, *batch.shape[2:])  
                         
@@ -149,6 +168,7 @@ class PetfinderDataset(Dataset):
                     return self.embeddings
                 
             if multimodal_type == 'text' or multimodal_type == 'all':
+                # 文本分支：用 ELECTRA/DeBERTa 一类语言模型把描述转换成文本 token。
                 local_text = False
                 # model_name = "microsoft/deberta-v3-base" 
                 # local_dir = "datasets/deberta"
@@ -171,6 +191,7 @@ class PetfinderDataset(Dataset):
                     for i, texts in tqdm(self.text.iterrows()):
                         last_hidden_states = []
                         for text in texts:
+                            # 取 [CLS] token 作为整段描述的向量。
                             inputs = tokenizer(text, return_tensors='pt', truncation=True, max_length=512)
                             inputs = {key: value.to('cuda') for key, value in inputs.items()}
                             outputs = text_encoder(**inputs)
@@ -192,6 +213,7 @@ class PetfinderDataset(Dataset):
                     return self.embeddings
                 
             self.embeddings = torch.cat((self.embeddings_image, self.embeddings_text), dim=-2)
+            # 拼接维度是 token 维：模型后续会把 image token 和 text token 一起看作多模态 token。
             torch.cuda.empty_cache()
             torch.save(self.embeddings, path)       
                 
@@ -201,6 +223,7 @@ class PetfinderDataset(Dataset):
         return len(self.df)
 
     def __getitem__(self, idx):
+        """Return one sample as (tabular_features, multimodal_embedding, label)."""
         x = self.x[idx]
         image = self.embeddings[idx] if hasattr(self, 'embeddings') else None
         y = self.y[idx]

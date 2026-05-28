@@ -1,3 +1,9 @@
+"""Enums shared by the fine-tuning code.
+
+用 Enum 而不是裸字符串，可以减少拼写错误：
+例如任务类型只能是 regression / binary / multiclass 之一。
+"""
+
 from __future__ import annotations
 
 from enum import Enum

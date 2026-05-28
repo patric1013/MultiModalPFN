@@ -1,4 +1,9 @@
-"""Various constants used throughout the library."""
+"""Various constants used throughout the MMPFN library.
+
+这里的 `ModelInterfaceConfig` 是高层接口的默认行为开关：
+例如最大样本数、类别列推断阈值、是否增加 fingerprint feature、是否做特征 shuffle 等。
+大多数用户不需要直接改模型结构，只需要通过这些配置改变预处理/推理行为。
+"""
 
 #  Copyright (c) Prior Labs GmbH 2025.
 

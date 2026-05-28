@@ -1,3 +1,15 @@
+"""Fine-tuning loop for MMPFN on tabular + image/text embeddings.
+
+初学者阅读提示：
+这个文件实现“给一个已有 MMPFN/TabPFN 权重继续训练”的完整流程。
+核心入口是 `fine_tune_mmpfn()`，它会：
+1. 加载基础模型权重。
+2. 准备训练/验证数据。
+3. 构造优化器、损失函数和早停器。
+4. 按 batch 做 forward、loss、backward、optimizer step。
+5. 验证集效果变好时保存 checkpoint。
+"""
+
 from __future__ import annotations
 
 import logging
@@ -104,9 +116,9 @@ def fine_tune_mmpfn(
     show_training_curve: bool = False,
     freeze_input: bool = False,
 ) -> None:
-    """Fine-tune a TabPFN model.
+    """Fine-tune an MMPFN model.
 
-    Run a simple fine-tuning loop for a TabPFN model on one dataset.
+    Run a simple fine-tuning loop for a TabPFN-style multimodal model on one dataset.
     Saves the best model based on the validation loss to disk under `save_path_to_fine_tuned_model`.
 
     Arguments:
@@ -148,10 +160,12 @@ def fine_tune_mmpfn(
     st_time = time.time()
 
     # Control logging
+    # logger_level 越小输出越详细；大于等于 INFO 时关闭 tqdm 进度条。
     logger.setLevel(logger_level)
     disable_progress_bar = logger_level >= 20
 
     # Control randomness
+    # 同时固定 numpy、random、torch 的种子，便于重复实验。
     rng = np.random.RandomState(random_seed)
     torch.manual_seed(random_seed)
     random.seed(random_seed)
@@ -160,6 +174,7 @@ def fine_tune_mmpfn(
     torch_rng.manual_seed(random_seed)
 
     # Meta
+    # 回归任务和分类任务在损失函数、输出解释、验证指标上都不同。
     is_classification = task_type != TaskType.REGRESSION
     use_autocast = False
     if device == SupportedDevice.GPU:
@@ -170,6 +185,7 @@ def fine_tune_mmpfn(
     use_grad_scaler = use_autocast
 
     # Load base model
+    # 这里先解析模型路径；后面会根据任务类型强制选择分类/回归 checkpoint。
     if isinstance(path_to_base_model, str) and path_to_base_model == "auto":
         model_path = None  # type: ignore
     else:
@@ -193,6 +209,7 @@ def fine_tune_mmpfn(
         cap_heads = cap_heads,
         features_per_group = features_per_group,
     )
+    # `criterion` 是 checkpoint 中带来的任务损失/分布对象，回归时尤其重要。
     model.criterion = criterion
     checkpoint_config = checkpoint_config.__dict__
     is_data_parallel = False
@@ -201,6 +218,7 @@ def fine_tune_mmpfn(
     #     is_data_parallel = True
 
     # FREEZE LAYERS
+    # 冻结输入编码器时，只训练后续 Transformer/融合层，可减少过拟合和显存压力。
     if freeze_input:
         model.encoder.requires_grad_(False)
         model.y_encoder.requires_grad_(False)
@@ -208,6 +226,7 @@ def fine_tune_mmpfn(
     model.to(device)
 
     # Setup validation
+    # 如果调用者没有显式传验证集，就从训练集中自动切出一部分作为验证集。
     create_val_data = (X_val is None) and (y_val is None)
     n_classes = len(np.unique(y_train)) if is_classification else None
     if X_train is not None:
@@ -248,6 +267,7 @@ def fine_tune_mmpfn(
     logger.debug(fts.report_str)
 
     # Setup Forward Pass Function
+    # categorical_features_index 是原始列下标；模型内部会再根据 feature group 重映射。
     categorical_features_index = (
         [int(i) for i in categorical_features_index]
         if categorical_features_index is not None
@@ -259,6 +279,7 @@ def fine_tune_mmpfn(
     )
     model_forward_fn = partial(
         _model_forward,
+        # 用 partial 固定大部分不变参数，训练循环里只传本 batch 的数据。
         n_classes=n_classes,
         categorical_features_index=categorical_features_index,
         use_autocast=use_autocast,
@@ -267,6 +288,7 @@ def fine_tune_mmpfn(
     )
 
     # Setup validation function
+    # 验证函数需要完整训练上下文：训练样本作为 prompt，验证样本作为待预测样本。
     adaptive_es, optimizer = fts.adaptive_es, fts.optimizer
     validation_metric = get_metric(metric=validation_metric, problem_type=task_type)
     validate_tabpfn_fn = partial(
@@ -318,6 +340,7 @@ def fine_tune_mmpfn(
     model.eval()
     optimizer.eval()
     with torch.no_grad():
+        # 先跑一次“训练前”的验证，作为 best checkpoint 的初始基线。
         best_validation_loss = validate_tabpfn_fn(
             model=model,
         )  # Initial validation loss
@@ -349,6 +372,7 @@ def fine_tune_mmpfn(
         ),
     )
     
+    # 即使后续没有任何一步变好，也保存一个可加载的初始模型。
     torch.save(
         dict(
             state_dict=(
@@ -361,6 +385,7 @@ def fine_tune_mmpfn(
     logger.debug(f"Initial validation loss: {best_validation_loss}")
 
     # Setup data loader
+    # DataLoader 每次返回一次“上下文训练 split + 要预测的 split”，适配 TabPFN 的 in-context 训练方式。
     data_loader = get_data_loader(
         X_train=X_train,
         image_train=image_train,
@@ -390,6 +415,7 @@ def fine_tune_mmpfn(
     skipped_steps = 0
     for step_i, batch_data in iter_steps_pbar:
         # Check for updating
+        # 支持梯度累积：不是每个小 batch 都立刻 optimizer.step()。
         update_now = (step_i + 1) % fts.update_every_n_steps == 0
         validate_now = (step_i + 1) % fts.validate_every_n_steps == 0
         model.train()
@@ -419,6 +445,7 @@ def fine_tune_mmpfn(
 
         # -- Validate & save model
         if validate_now:
+            # 验证阶段不计算梯度，节省显存和计算。
             model.eval()
             optimizer.eval()
             with torch.no_grad():
@@ -437,6 +464,7 @@ def fine_tune_mmpfn(
             if is_best:
                 best_validation_loss = validation_loss
                 best_validation_score = validation_score
+                # 只在验证分数刷新时覆盖 checkpoint，最终文件就是验证集最优模型。
                 torch.save(
                     dict(
                         state_dict=(
@@ -503,7 +531,13 @@ def _model_forward(
     outer_loop_autocast: bool = False,
     is_data_parallel: bool,
 ) -> torch.Tensor:
-    """Wrapper function to perform a forward pass with a TabPFN model.
+    """Wrapper function to perform a forward pass with an MMPFN model.
+
+    这个函数把“训练上下文 + 待预测样本 + 图像/文本 embedding”整理成模型需要的参数。
+    对初学者来说，重点看三个输入：
+    - `X_train` / `y_train`: 当前 batch 的上下文样本，模型用它们理解任务。
+    - `X_test`: 当前 batch 中要预测的样本。
+    - `image_train` / `image_test`: 与样本对应的图像或文本 embedding。
 
     Arguments:
     ----------
@@ -540,6 +574,7 @@ def _model_forward(
     """
     is_classification = n_classes is not None
     if not is_classification:
+        # 回归时先把 y 标准化，预测后再用 bar distribution 还原到原始尺度。
         # TabPFN model assumes z-normalized inputs.
         mean = y_train.mean(dim=0)
         std = y_train.std(dim=0)
@@ -560,6 +595,7 @@ def _model_forward(
             pred_logits = model(**forward_kwargs)
 
     if is_classification:
+        # 分类 checkpoint 通常输出最大类别数的 logits，这里截到当前任务实际类别数。
         pred_logits = pred_logits[:, :, :n_classes].float()
 
         if softmax_temperature is not None:
@@ -574,6 +610,7 @@ def _model_forward(
         if forward_for_validation:
             new_pred_logits = []
             for batch_i in range(pred_logits.shape[1]):
+                # 回归模型输出的是分桶分布，验证时需要把分布均值变成可计算指标的连续预测值。
                 bar_dist = deepcopy(
                     model.module.criterion if is_data_parallel else model.criterion
                 )
@@ -640,6 +677,7 @@ def _fine_tune_step(
         The results of the fine-tuning step.
     """
     # Move batch dimensions
+    # DataLoader 输出形状是 (batch, seq, feature)，模型期望 (seq, batch, feature)。
     if batch_X_train is not None:
         batch_X_train = torch.movedim(batch_X_train, 0, 1).to(device)
         batch_X_test = torch.movedim(batch_X_test, 0, 1).to(device)
@@ -664,10 +702,12 @@ def _fine_tune_step(
         loss = compute_loss(loss_fn=loss_fn, logits=pred_logits, target=batch_y_test)
 
         if gradient_accumulation_steps is not None:
+            # 梯度累积时把 loss 平均到多个小步，避免总梯度被放大。
             loss = loss / gradient_accumulation_steps
 
     torch.cuda.empty_cache()
     # Backward, Scaled for Mixed Precision
+    # GradScaler 用于混合精度训练，能减少 FP16 下溢/溢出问题。
     scaler.scale(loss).backward()
 
     # Update
@@ -727,6 +767,7 @@ def _setup_tuning(
     is_classification: bool,
     is_data_parallel: bool,
 ) -> FineTuneSetup:
+    """Build optimizer, loss and early-stopping settings from user hyper-parameters."""
     return FineTuneSetup(
         optimizer=AdamWScheduleFree(model.parameters(), lr=learning_rate),
         max_steps=max_steps,
@@ -764,6 +805,7 @@ def _tore_down_tuning(
     task_type: TaskType,
 ) -> None:
     # -- Final Report
+    # 收尾阶段只做日志和可选曲线，不再改变模型权重。
     best_step = np.argmin([x.validation_loss for x in step_results_over_time])
     fine_tuning_report = f"Initial Validation Loss: {step_results_over_time[0].validation_loss} Best Validation Loss: {step_results_over_time[-1].best_validation_loss} Total Steps: {len(step_results_over_time)} Best Step: {best_step} Total Time Spent: {time.time() - st_time}"
     logger.info(fine_tuning_report)

@@ -1,5 +1,13 @@
 #  Copyright (c) Prior Labs GmbH 2025.
 
+"""Input encoders for tabular features and targets.
+
+这些 encoder 在 Transformer 前面工作：
+- 数值特征会被标准化、异常值处理、线性投影。
+- 类别特征会被频率/类别编码后投影。
+- y 标签也会被编码成和 x 同维度的 token。
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -21,6 +29,7 @@ def torch_nanmean(
     return_nanshare: bool = False,
     include_inf: bool = False,
 ):
+    """Mean that ignores NaNs; used because tabular data often contains missing values."""
     nan_mask = torch.isnan(x)
     if include_inf:
         nan_mask = torch.logical_or(nan_mask, torch.isinf(x))
@@ -73,6 +82,7 @@ def normalize_data(
     """
     # TODO(eddiebergman): I feel like this function is easier to just do what you need
     # where you need it, rather than supporting all these variations
+    # 默认只用训练上下文位置计算 mean/std，避免测试样本信息泄漏到归一化参数中。
     assert (mean is None) == (
         std is None
     ), "Either both or none of mean and std must be given"

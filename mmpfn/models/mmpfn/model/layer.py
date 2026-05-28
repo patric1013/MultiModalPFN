@@ -1,5 +1,12 @@
 #  Copyright (c) Prior Labs GmbH 2025.
 
+"""Transformer layer blocks used inside `PerFeatureTransformer`.
+
+这里的 EncoderLayer 和普通 Transformer 有一点不同：
+它既可以在“特征/模态 token 之间”做注意力，也可以在“样本/行之间”做注意力。
+这正是 TabPFN/MMPFN 能做 in-context prediction 的关键。
+"""
+
 # TODO: Seems like there's a lot in this file that is over-parametrized for regular
 # usage. Could likely just remove it.
 from __future__ import annotations
@@ -330,6 +337,7 @@ class PerFeatureEncoderLayer(Module):
             )
 
         def attn_between_features(x: torch.Tensor) -> torch.Tensor:
+            # 在同一个样本内，让不同表格特征/多模态 token 互相交换信息。
             assert self.self_attn_between_features is not None
             return self.self_attn_between_features(
                 x,
@@ -341,6 +349,7 @@ class PerFeatureEncoderLayer(Module):
         def attn_between_items(x: torch.Tensor) -> torch.Tensor:
             # we need to transpose as self attention always treats
             # dim -2 as the sequence dimension
+            # 在不同样本之间做注意力：训练上下文样本会影响测试样本的表示。
             if self.multiquery_item_attention_for_test_set:
                 if single_eval_pos < x.shape[1]:
                     new_x_test = self.self_attn_between_items(

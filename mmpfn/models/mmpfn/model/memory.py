@@ -1,5 +1,11 @@
 #  Copyright (c) Prior Labs GmbH 2025.
 
+"""Memory estimation and peak-memory saving helpers.
+
+这些工具主要服务于大表格/大 batch 推理：
+在显存可能不够时，把一次大计算拆成多个 chunk，牺牲一点速度换更低峰值显存。
+"""
+
 from __future__ import annotations
 
 import os
@@ -76,6 +82,7 @@ def support_save_peak_mem_factor(method: MethodType) -> Callable:
         ), "The parameter save_peak_mem_factor is only supported during inference."
 
         if save_peak_mem_factor is not None:
+            # 将 flat batch 维切成多段分别计算，再拼回去。
             assert isinstance(save_peak_mem_factor, int)
             assert save_peak_mem_factor > 1
             split_size = (x.size(0) + save_peak_mem_factor - 1) // save_peak_mem_factor

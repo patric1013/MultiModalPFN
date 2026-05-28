@@ -1,3 +1,11 @@
+"""Women clothing review dataset adapter for MMPFN experiments.
+
+这里把电商评论数据转换成：
+- `self.x`: 类别特征和数值特征组成的表格矩阵。
+- `self.text`: 标题和评论正文拼接后的文本。
+- `self.y`: 评分标签，原始 1-5 分转成 0-4 类别。
+"""
+
 import os
 import torch
 import numpy as np
@@ -16,6 +24,8 @@ from mmpfn.models.dino_v2.models.vision_transformer import vit_base
 
 
 class ClothDataset(Dataset):
+    """Load and preprocess the clothing review dataset."""
+
     def __init__(self, data_path):
         
         self.data_path = data_path
@@ -29,6 +39,7 @@ class ClothDataset(Dataset):
         
         df["rating"] = df["Rating"].copy() # rename label
         df = df.rename({"Rating":"Y"}, axis=1) 
+        # 分类标签从 0 开始更方便 CrossEntropyLoss 使用。
         df['Y'] = df['Y'] - 1 # starts from 0
         df.loc[df.Title.isnull(),'Title'] = '' # replace NaN title with ''
         df.loc[df['Review Text'].isnull(),'Title'] = '' # drop NaN reviews (as title is too short)
@@ -40,6 +51,7 @@ class ClothDataset(Dataset):
         self.text = df[[text_features]]
         df = df.drop(columns=['Y', text_features])
 
+        # 类别列使用 ordinal 编码，和数值列一起作为表格输入。
         ordianl_encoder = OrdinalEncoder()
         self.x = ordianl_encoder.fit_transform(df[self.cat_features])
         self.x = pd.concat([pd.DataFrame(self.x, columns=self.cat_features), df[num_features]], axis=1).values
@@ -47,6 +59,7 @@ class ClothDataset(Dataset):
         
         
     def get_embeddings(self, save=True):
+        """Load cached review embeddings or compute them with ELECTRA."""
         
         path = f'embeddings/cloth/cloth.pt'
 
@@ -76,6 +89,7 @@ class ClothDataset(Dataset):
                 for _, texts in tqdm(self.text.iterrows()):
                     last_hidden_states = []
                     for text in texts:
+                        # 统一截断到 512 tokens，避免超长评论导致显存爆掉。
                         inputs = tokenizer(text, return_tensors='pt', truncation=True, max_length=512)
                         inputs = {key: value.to('cuda') for key, value in inputs.items()}
                         outputs = text_encoder(**inputs)
@@ -95,6 +109,7 @@ class ClothDataset(Dataset):
         return len(self.x)
 
     def __getitem__(self, idx):
+        """Return one sample as (tabular_features, text_embedding, label)."""
         x = self.x[idx]
         image = self.embeddings[idx//self.batch_size] if hasattr(self, 'embeddings') else None
         y = self.y[idx]

@@ -1,5 +1,13 @@
 #  Copyright (c) Prior Labs GmbH 2025.
 
+"""Multi-head attention implementation used by the MMPFN Transformer.
+
+这份实现比 `torch.nn.MultiheadAttention` 多了一些工程能力：
+- 可选 FlashAttention。
+- 可缓存 key/value，用于加速重复推理。
+- 可按 chunk 计算，降低峰值显存。
+"""
+
 from __future__ import annotations
 
 import math
@@ -24,6 +32,8 @@ except (ModuleNotFoundError, ImportError):
 
 
 class MultiHeadAttention(torch.nn.Module):
+    """Attention layer shared by feature-attention and item-attention blocks."""
+
     _input_size: int
     _output_size: int
     _nhead: int
@@ -69,6 +79,7 @@ class MultiHeadAttention(torch.nn.Module):
 
     @property
     def has_cached_kv(self) -> bool:
+        # 缓存可以是分开的 k/v，也可以是打包后的 kv，但两种方式不能同时存在。
         assert (self._k_cache is None) == (self._v_cache is None)
         assert self._kv_cache is None or (
             self._k_cache is None and self._v_cache is None

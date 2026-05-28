@@ -1,5 +1,8 @@
 """Classification metrics code from AutoGluon!
 
+这些指标主要被 `ag_metrics.py` 包装成 Scorer 使用。
+一般不需要直接调用本文件；训练入口只需要传 `"accuracy"`、`"log_loss"` 这类指标名。
+
 Ref: https://github.com/autogluon/autogluon/blob/master/core/src/autogluon/core/metrics/classification_metrics.py
 """
 

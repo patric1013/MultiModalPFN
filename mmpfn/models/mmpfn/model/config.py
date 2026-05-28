@@ -1,5 +1,11 @@
 #  Copyright (c) Prior Labs GmbH 2025.
 
+"""Typed model configuration loaded from checkpoints.
+
+checkpoint 里会保存很多训练时的模型结构参数。
+`InferenceConfig` 把这些字典字段转成 dataclass，方便后续代码用属性访问。
+"""
+
 from __future__ import annotations
 
 import dataclasses

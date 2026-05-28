@@ -1,5 +1,12 @@
 #  Copyright (c) Prior Labs GmbH 2025.
 
+"""Feature preprocessing steps used before data enters the Transformer.
+
+这里的类大多是 sklearn 风格 transformer：
+`fit()` 在训练集上学习统计量，`transform()` 用同一套统计量转换训练/测试数据。
+MMPFN 的 ensemble 会组合多种预处理方式，让模型对特征尺度、类别编码和特征顺序更稳健。
+"""
+
 from __future__ import annotations
 
 import warnings
@@ -53,6 +60,7 @@ class KDITransformerWithNaN(KDITransformer):
         return {"allow_nan": True}
 
     def fit(self, X: torch.Tensor | np.ndarray, y: Any | None = None) -> Self:
+        # KDITransformer 本身不一定能处理 NaN；fit 时先用列均值临时填补。
         if isinstance(X, torch.Tensor):
             X = X.cpu().numpy()
 
@@ -76,6 +84,7 @@ class KDITransformerWithNaN(KDITransformer):
         X = super().transform(X)
 
         # Reintroduce NaN values based on the current dataset's mask
+        # 转换完成后把原来缺失的位置改回 NaN，让后续缺失值处理逻辑仍然可见。
         X[nan_mask] = np.nan
 
         return X  # type: ignore

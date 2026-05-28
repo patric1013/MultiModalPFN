@@ -1,3 +1,13 @@
+"""PAD-UFES-20 skin lesion dataset adapter for MMPFN experiments.
+
+这个数据集同时包含病人/病灶表格信息和皮肤病灶图片。
+处理后：
+- `self.x`: 病人背景、症状等表格特征。
+- `self.images`: resize 后的 RGB 图像张量。
+- `self.embeddings`: DINOv2 提取的图像向量。
+- `self.y`: diagnostic 标签编码。
+"""
+
 import os
 import torch
 import numpy as np
@@ -15,6 +25,8 @@ from transformers import AutoModel
 
 
 class PADUFES20Dataset(Dataset):
+    """Load PAD-UFES-20 metadata and image embeddings."""
+
     def __init__(self, data_path):
         
         self.data_path = data_path
@@ -30,6 +42,7 @@ class PADUFES20Dataset(Dataset):
         # self.drop_cols = ['patient_id', 'lesion_id', 'img_id']
         self.cat_features = self.bool_cats + self.string_cats
 
+        # bool/string 类别列都先编码为整数，再和数值列拼接。
         self.encoder = OrdinalEncoder()
         self.x = self.encoder.fit_transform(self.df[self.cat_features])
         self.x = pd.concat([pd.DataFrame(self.x, columns=self.cat_features), self.df[self.num_features]], axis=1).values
@@ -39,6 +52,11 @@ class PADUFES20Dataset(Dataset):
 
 
     def get_images(self, img_size=14*24): # image size must be a multiple of 14
+        """Read lesion images and convert them to normalized torch tensors.
+
+        DINOv2 的 patch size 是 14，所以图像边长最好是 14 的倍数。
+        返回形状是 (B, N, C, H, W)：B 是样本数，N 是每个样本的图片数。
+        """
         
         self.images = []
         
@@ -64,6 +82,7 @@ class PADUFES20Dataset(Dataset):
         
         
     def get_embeddings(self, batch_size=16):
+        """Load cached DINO embeddings or compute them from `self.images`."""
         
         model_name = 'dinov2'
         # model_name = 'dinov3'
@@ -89,6 +108,7 @@ class PADUFES20Dataset(Dataset):
             with torch.no_grad():
                 all_embeddings = []
                 for i in range(0, self.images.shape[0], batch_size):
+                    # 原始形状 [B, N, C, H, W]，先展平成 [B*N, C, H, W] 送入图像编码器。
                     batch = self.images[i:i+batch_size].to("cuda", non_blocking=True) # Grab a batch of shape [B, N, H, W, C]
                     batch = batch.view(-1, *batch.shape[2:])  
                     
@@ -111,6 +131,7 @@ class PADUFES20Dataset(Dataset):
         return len(self.df)
 
     def __getitem__(self, idx):
+        """Return one sample as (tabular_features, image_embedding, label)."""
         x = self.x[idx]
         image = self.embeddings[idx] if hasattr(self, 'embeddings') else None
         y = self.y[idx]

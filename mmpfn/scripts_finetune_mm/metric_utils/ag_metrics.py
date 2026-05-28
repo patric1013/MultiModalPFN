@@ -2,6 +2,10 @@
 
 Minor modifications by removing some task types and moving some logic inside the functions.
 
+初学者阅读提示：
+AutoGluon 的 Scorer 会把“指标分数”和“训练中用于比较的 error”统一起来。
+有些指标越大越好（accuracy），有些越小越好（log_loss/RMSE），Scorer 负责处理正负号。
+
 Ref: https://github.com/autogluon/autogluon/blob/master/core/src/autogluon/core/metrics/__init__.py
 """
 
@@ -446,6 +450,8 @@ def make_scorer(
 ) -> Scorer:
     """Make a scorer from a performance metric or loss function.
 
+    中文说明：把一个普通 metric 函数包装成统一接口，供验证和早停逻辑调用。
+
     Factory inspired by scikit-learn which wraps scikit-learn scoring functions
     to be used in auto-sklearn.
 
@@ -851,6 +857,9 @@ def _get_valid_metric_problem_types(metric: str):
 def get_metric(metric, problem_type=None, metric_type=None) -> Scorer:
     """Returns metric function by using its name if the metric is str.
     Performs basic check for metric compatibility with given problem type.
+
+    中文说明：训练入口传入字符串如 `"accuracy"` 或 `"log_loss"`，
+    这里会查表返回对应的 Scorer 对象。
     """
     if metric is not None and isinstance(metric, str):
         if problem_type is not None:

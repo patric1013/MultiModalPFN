@@ -1,4 +1,10 @@
-"""TabPFNRegressor class.
+"""MMPFNRegressor class.
+
+这个类是回归任务的 sklearn 风格接口。
+它和分类器很像，但目标 y 是连续值，因此需要额外处理：
+- 对训练 y 做标准化。
+- 用 bar distribution 表达连续值分布。
+- predict 时可返回 mean/median/mode/quantiles 等不同统计量。
 
 !!! example
     ```python
@@ -82,7 +88,7 @@ if TYPE_CHECKING:
 
 
 class MMPFNRegressor(RegressorMixin, BaseEstimator):
-    """MMPFNRegressor class."""
+    """MMPFN regressor interface."""
 
     config_: InferenceConfig
     """The configuration of the loaded model to be used for inference."""
@@ -400,6 +406,7 @@ class MMPFNRegressor(RegressorMixin, BaseEstimator):
         static_seed, rng = infer_random_state(self.random_state)
 
         # Load the model and config
+        # 回归 checkpoint 会额外返回 bardist_，用于把分桶 logits 转成连续预测值。
         self.model_, self.config_, self.bardist_ = initialize_mmpfn_model(
             model_path=self.model_path,
             which="regressor",
@@ -412,6 +419,7 @@ class MMPFNRegressor(RegressorMixin, BaseEstimator):
         )
 
         # Determine device and precision
+        # byte_size 会被推理引擎用于估算内存占用。
         self.device_ = infer_device_and_type(self.device)
         (self.use_autocast_, self.forced_inference_dtype_, byte_size) = (
             determine_precision(self.inference_precision, self.device_)
@@ -427,6 +435,7 @@ class MMPFNRegressor(RegressorMixin, BaseEstimator):
             outlier_removal_std = (
                 self.interface_config_._REGRESSION_DEFAULT_OUTLIER_REMOVAL_STD
             )
+        # 回归任务按回归默认阈值更新输入 encoder 的异常值处理配置。
         update_encoder_outlier_params(
             model=self.model_,
             remove_outliers_std=outlier_removal_std,
@@ -435,6 +444,7 @@ class MMPFNRegressor(RegressorMixin, BaseEstimator):
         )
 
         if X is not None:
+            # 校验表格输入并记录 sklearn 兼容属性。
             X, y, feature_names_in, n_features_in = validate_Xy_fit(
                 X,
                 y,
@@ -456,11 +466,13 @@ class MMPFNRegressor(RegressorMixin, BaseEstimator):
             X = _fix_dtypes(X, cat_indices=self.categorical_features_indices)
 
             # Ensure categories are ordinally encoded
+            # 训练和预测必须共享同一个 ordinal encoder。
             ord_encoder = _get_ordinal_encoder()
             X = ord_encoder.fit_transform(X)  # type: ignore
             self.preprocessor_ = ord_encoder
 
             self.inferred_categorical_indices_ = infer_categorical_features(
+                # 对没有显式标注的类别列做自动推断。
                 X=X,
                 provided=self.categorical_features_indices,
                 min_samples_for_inference=self.interface_config_.MIN_NUMBER_SAMPLES_FOR_CATEGORICAL_INFERENCE,
@@ -469,9 +481,11 @@ class MMPFNRegressor(RegressorMixin, BaseEstimator):
             )
             max_index = len(X)
         else:
+            # 支持只用图像/文本 embedding 的回归实验。
             self.inferred_categorical_indices_ = []
             max_index = len(image)
 
+        # 回归 y 也可以做多种 target transform，作为 ensemble 的一部分。
         possible_target_transforms = (
             ReshapeFeatureDistributionsStep.get_all_preprocessors(
                 num_examples=y.shape[0],
@@ -491,6 +505,7 @@ class MMPFNRegressor(RegressorMixin, BaseEstimator):
         preprocess_transforms = self.interface_config_.PREPROCESS_TRANSFORMS
 
         ensemble_configs = EnsembleConfig.generate_for_regression(
+            # 每个 config 对应一次不同预处理/采样的 forward，最后聚合预测分布。
             n=self.n_estimators,
             subsample_size=self.interface_config_.SUBSAMPLE_SAMPLES,
             add_fingerprint_feature=self.interface_config_.FINGERPRINT_FEATURE,
@@ -508,6 +523,7 @@ class MMPFNRegressor(RegressorMixin, BaseEstimator):
         assert len(ensemble_configs) == self.n_estimators
 
         # Standardize y
+        # TabPFN 回归模型假设 y 已标准化；预测后再乘回 std、加回 mean。
         mean = np.mean(y)
         std = np.std(y)
         self.y_train_std_ = std.item() + 1e-20
@@ -518,6 +534,7 @@ class MMPFNRegressor(RegressorMixin, BaseEstimator):
         ).float()
 
         # Create the inference engine
+        # fit 阶段缓存训练上下文，predict 阶段使用同一上下文对新样本做 in-context prediction。
         self.executor_ = create_inference_engine(
             X_train=X,
             y_train=y,
@@ -624,6 +641,7 @@ class MMPFNRegressor(RegressorMixin, BaseEstimator):
         """
         check_is_fitted(self)
 
+        # 表格特征用 fit 阶段保存的预处理器转换，保证训练/预测一致。
         X = validate_X_predict(X, self)
         X = _fix_dtypes(X, cat_indices=self.categorical_features_indices)
         X = self.preprocessor_.transform(X)
@@ -650,6 +668,7 @@ class MMPFNRegressor(RegressorMixin, BaseEstimator):
             assert isinstance(config, RegressorEnsembleConfig)
 
             if self.softmax_temperature != 1:
+                # 温度缩放会改变分布尖锐程度，影响均值/分位数等回归输出。
                 output = output.float() / self.softmax_temperature  # noqa: PLW2901
 
             borders_t: np.ndarray

@@ -1,3 +1,11 @@
+"""Scikit-learn style classifier wrapper for MMPFN.
+
+这个类让 MMPFN 像普通 sklearn 分类器一样使用：
+`fit(X_train, image_train, y_train)` 保存训练上下文，
+`predict/predict_proba(X_test, image_test)` 输出类别或概率。
+真正的神经网络 forward 在 `InferenceEngine` 中执行。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -55,7 +63,12 @@ if TYPE_CHECKING:
 
 
 class MMPFNClassifier(ClassifierMixin, BaseEstimator):
-    """MMPFNClassifier class."""
+    """MMPFN classifier interface.
+
+    初学者阅读提示：
+    这个类不直接写训练循环。它主要负责把 pandas/numpy 输入校验、编码、预处理，
+    然后创建推理引擎。推理引擎会把表格特征和 image/text embedding 喂给底层 Transformer。
+    """
 
     config_: InferenceConfig
     """The configuration of the loaded model to be used for inference."""
@@ -371,6 +384,7 @@ class MMPFNClassifier(ClassifierMixin, BaseEstimator):
         static_seed, rng = infer_random_state(self.random_state)
 
         # Load the model and config
+        # 加载分类 checkpoint，并把本实验的 multimodal mixer 参数传入模型构造函数。
         self.model_, self.config_, _ = initialize_mmpfn_model(
             model_path=self.model_path,
             which="classifier",
@@ -383,6 +397,7 @@ class MMPFNClassifier(ClassifierMixin, BaseEstimator):
         )
 
         # Determine device and precision
+        # 根据用户参数和本机硬件决定用 cpu/cuda，以及是否启用 autocast。
         self.device_ = infer_device_and_type(self.device)
         (self.use_autocast_, self.forced_inference_dtype_, byte_size) = (
             determine_precision(self.inference_precision, self.device_)
@@ -398,6 +413,7 @@ class MMPFNClassifier(ClassifierMixin, BaseEstimator):
             outlier_removal_std = (
                 self.interface_config_._CLASSIFICATION_DEFAULT_OUTLIER_REMOVAL_STD
             )
+        # TabPFN 的输入 encoder 内部会做异常值处理，这里按分类任务默认值更新参数。
         update_encoder_outlier_params(
             model=self.model_,
             remove_outliers_std=outlier_removal_std,
@@ -406,6 +422,7 @@ class MMPFNClassifier(ClassifierMixin, BaseEstimator):
         )
 
         if X is not None:
+            # 校验 X/y 形状、样本数、特征数，并记录 sklearn 需要的 feature_names_in_。
             X, y, feature_names_in, n_features_in = validate_Xy_fit(
                 X,
                 y,
@@ -420,6 +437,7 @@ class MMPFNClassifier(ClassifierMixin, BaseEstimator):
             self.n_features_in_ = n_features_in
 
         # Ensure that the y values are ordinally encoded
+        # 原始标签可以是字符串/数字；LabelEncoder 统一映射成 0..C-1。
         # TODO(eddiebergman): Ensure the counts here line up with
         #   the actual classes after label encoder.
         _, counts = np.unique(y, return_counts=True)
@@ -443,12 +461,14 @@ class MMPFNClassifier(ClassifierMixin, BaseEstimator):
             X = _fix_dtypes(X, cat_indices=self.categorical_features_indices)
 
             # Ensure categories are ordinally encoded
+            # 表格输入必须是数值矩阵，类别列先转成 ordinal 编码。
             ord_encoder = _get_ordinal_encoder()
             X = ord_encoder.fit_transform(X)  # type: ignore
             assert isinstance(X, np.ndarray)
             self.preprocessor_ = ord_encoder
 
             self.inferred_categorical_indices_ = infer_categorical_features(
+                # 如果用户没明确提供类别列，代码会根据 unique 值数量自动推断。
                 X=X,
                 provided=self.categorical_features_indices,
                 min_samples_for_inference=self.interface_config_.MIN_NUMBER_SAMPLES_FOR_CATEGORICAL_INFERENCE,
@@ -457,11 +477,13 @@ class MMPFNClassifier(ClassifierMixin, BaseEstimator):
             )
             max_index = len(X)
         else:
+            # 允许只有 image/text embedding、没有表格特征的实验。
             self.inferred_categorical_indices_ = []
             max_index = len(image)
          
         # Now we build the ensemble configurations with the four main elements:
         #   feature_shifts, subsamples, class_perms, preprocessor_configs
+        # ensemble_configs 可以理解为多组“提示词/视角”：每组会稍微改变预处理、采样或类别顺序。
         preprocess_transforms = self.interface_config_.PREPROCESS_TRANSFORMS
         ensemble_configs = EnsembleConfig.generate_for_classification(
             n=self.n_estimators,
@@ -482,6 +504,7 @@ class MMPFNClassifier(ClassifierMixin, BaseEstimator):
         assert len(ensemble_configs) == self.n_estimators
 
         # Create the inference engine
+        # fit 阶段把训练上下文缓存进 executor_，predict 时会重复使用。
         self.executor_ = create_inference_engine(
             X_train=X,
             y_train=y,
@@ -511,6 +534,7 @@ class MMPFNClassifier(ClassifierMixin, BaseEstimator):
             The predicted class labels.
         """
         proba = self.predict_proba(X, X_image)
+        # 概率最大的类别编号再通过 LabelEncoder 映射回原始标签。
         y = np.argmax(proba, axis=1)
         return self.label_encoder_.inverse_transform(y)  # type: ignore
 
@@ -525,6 +549,7 @@ class MMPFNClassifier(ClassifierMixin, BaseEstimator):
         """
         check_is_fitted(self)
         if X is not None:
+            # predict 阶段必须使用 fit 阶段保存的同一个预处理器，保证特征编码一致。
             X = validate_X_predict(X, self)
             X = _fix_dtypes(X, cat_indices=self.categorical_features_indices)
             X = self.preprocessor_.transform(X)
@@ -539,6 +564,7 @@ class MMPFNClassifier(ClassifierMixin, BaseEstimator):
         ):
             assert isinstance(config, ClassifierEnsembleConfig)
             # Cut out logits for classes which do not exist
+            # 底层模型可能输出预训练最大类别数，这里只保留当前任务实际类别数。
             assert output.ndim == 2
 
             if self.softmax_temperature != 1:
@@ -547,20 +573,24 @@ class MMPFNClassifier(ClassifierMixin, BaseEstimator):
                 )
 
             # Reverse class permutation if exists
+            # 某些 ensemble 会打乱类别顺序，聚合前必须恢复到原始类别顺序。
             if config.class_permutation is not None:
                 output = output[..., config.class_permutation]  # noqa: PLW2901
 
             outputs.append(output)
 
         if self.average_before_softmax:
+            # 先平均 logits 再 softmax：更像 logit ensemble。
             output = torch.stack(outputs).mean(dim=0)
             output = torch.nn.functional.softmax(output, dim=1)
         else:
             # Softmax each 2d outputs before average
+            # 先 softmax 再平均：更像 probability ensemble。
             outputs = [torch.nn.functional.softmax(o, dim=1) for o in outputs]
             output = torch.stack(outputs).mean(dim=0)
 
         if self.balance_probabilities:
+            # 可选：按训练集类别分布重新平衡概率，适合类别严重不均衡时尝试。
             class_prob_in_train = self.class_counts_ / self.class_counts_.sum()
             output = output * torch.Tensor(class_prob_in_train).to(self.device_)
             output = output / output.sum(dim=-1, keepdim=True)

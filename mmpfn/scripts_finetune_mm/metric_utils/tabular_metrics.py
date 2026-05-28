@@ -4,6 +4,10 @@ Metrics calculation
 ===============================
 Includes a few metric as well as functions composing metrics on results files.
 
+初学者阅读提示：
+这些函数只是对 sklearn/torch 指标的薄封装，用来统一不同实验的评价方式。
+分类任务通常看 accuracy/AUC/log loss，回归任务通常看 RMSE/R2/MAE。
+
 """
 import torch
 import numpy as np
@@ -14,6 +18,7 @@ from sklearn.metrics import roc_auc_score, accuracy_score, balanced_accuracy_sco
 
 
 def root_mean_squared_error_metric(target, pred):
+    """RMSE: 回归误差指标，越小越好。"""
     target = torch.tensor(target) if not torch.is_tensor(target) else target
     pred = torch.tensor(pred) if not torch.is_tensor(pred) else pred
     return torch.sqrt(torch.nn.functional.mse_loss(target, pred))
@@ -34,6 +39,7 @@ Metrics calculation
 ===============================
 """
 def auc_metric(target, pred, multi_class='ovo', numpy=False):
+    """ROC-AUC metric for binary or multiclass classification."""
     lib = np if numpy else torch
     try:
         if not numpy:
@@ -54,6 +60,7 @@ def auc_metric(target, pred, multi_class='ovo', numpy=False):
         return np.nan if numpy else torch.tensor(np.nan)
 
 def accuracy_metric(target, pred):
+    """Classification accuracy; multiclass uses argmax, binary uses class-1 probability."""
     target = torch.tensor(target) if not torch.is_tensor(target) else target
     pred = torch.tensor(pred) if not torch.is_tensor(pred) else pred
     if len(torch.unique(target)) > 2:
@@ -134,6 +141,8 @@ Metrics composition
 def calculate_score_per_method(metric, name:str, global_results:dict, ds:list, eval_positions:list, aggregator:str='mean'):
     """
     Calculates the metric given by 'metric' and saves it under 'name' in the 'global_results'
+
+    中文说明：按数据集和 evaluation position 聚合一个方法的指标结果。
 
     :param metric: Metric function
     :param name: Name of metric in 'global_results'
@@ -219,6 +228,7 @@ def make_metric_matrix(global_results, methods, pos, name, ds):
 
 
 def make_ranks_and_wins_table(matrix):
+    """Convert a method-by-dataset score matrix into average ranks and win counts."""
     for dss in matrix.T:
         matrix.loc[dss] = rankdata(-matrix.round(3).loc[dss])
     ranks_acc = matrix.mean()

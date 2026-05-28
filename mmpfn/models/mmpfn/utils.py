@@ -1,4 +1,12 @@
-"""A collection of random utilities for the TabPFN models."""
+"""Utility functions shared by MMPFN model interfaces.
+
+这个文件比较杂，但大致可以分成几类：
+- 设备、精度、随机种子推断。
+- checkpoint 加载。
+- fit/predict 输入校验。
+- 类别特征推断和编码。
+- 回归 bar distribution 的边界修复。
+"""
 
 #  Copyright (c) Prior Labs GmbH 2025.
 
@@ -105,6 +113,7 @@ def infer_device_and_type(device: str | torch.device | None) -> torch.device:
         The inferred device
     """
     if (device is None) or (isinstance(device, str) and device == "auto"):
+        # 默认优先使用 CUDA；没有 GPU 时自动退回 CPU。
         device_type_ = "cuda" if torch.cuda.is_available() else "cpu"
         return torch.device(device_type_)
     if isinstance(device, str):
@@ -169,6 +178,7 @@ def infer_fp16_inference_mode(device: torch.device, *, enable: bool | None) -> b
     )
 
     if enable is None:
+        # auto 模式下只在设备支持 autocast 时启用混合精度。
         return fp16_available
 
     if enable is True:
@@ -479,7 +489,10 @@ def validate_Xy_fit(
     ensure_y_numeric: bool = False,
     ignore_pretraining_limits: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, npt.NDArray[Any] | None, int]:
-    """Validate the input data for fitting."""
+    """Validate the input data for fitting.
+
+    这里会检查 X/y 形状、是否超过预训练支持的样本数/特征数，并记录 sklearn 兼容属性。
+    """
     # Calls `BaseEstimator._validate_data()` with specification
     X, y = estimator._validate_data(
         X,
@@ -553,7 +566,10 @@ def validate_X_predict(
     X: XType,
     estimator: MMPFNRegressor | MMPFNClassifier,
 ) -> np.ndarray:
-    """Validate the input data for prediction."""
+    """Validate the input data for prediction.
+
+    `reset=False` 很重要：预测时不能重置 fit 阶段记录的特征数量和列名。
+    """
     return estimator._validate_data(  # type: ignore
         X,
         # NOTE: Important that reset is False, i.e. doesn't reset estimator
@@ -576,6 +592,9 @@ def infer_categorical_features(
     min_unique_for_numerical: int,
 ) -> list[int]:
     """Infer the categorical features from the given data.
+
+    简单理解：unique 值少的列更像类别列，unique 值很多的列更像连续数值列。
+    用户显式传入的类别列会作为强提示，但仍会结合预训练限制做保护。
 
     !!! note
 

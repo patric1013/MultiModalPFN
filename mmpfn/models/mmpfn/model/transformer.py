@@ -1,5 +1,14 @@
 #  Copyright (c) Prior Labs GmbH 2025.
 
+"""Core Transformer used by MMPFN.
+
+初学者阅读提示：
+原始 TabPFN 主要处理表格 token。本项目在这里加入了多模态 token：
+- 表格特征会先被 encoder 编成 `embedded_x`。
+- 图像/文本预训练模型生成的 embedding 会被 MGM/CAP/MoE 投影到同一维度。
+- `token_append()` 把表格 token 和多模态 token 拼接后一起送入 Transformer。
+"""
+
 from __future__ import annotations
 
 import random
@@ -31,8 +40,16 @@ DEFAULT_EMSIZE = 128
 
 
 class MultiheadGatedMLP(nn.Module):
+    """Project high-dimensional image/text embeddings into several MMPFN tokens.
+
+    MGM 可以理解为“多个并行的小投影头”：
+    每个 head 都把一个 768 维外部 embedding 转成 `out_dim` 维 token，
+    然后把这些 token 拼到 token 维度上，供后续 Transformer 使用。
+    """
+
     def __init__(self, in_dim=768, out_dim=192, mgm_heads=8, dropout=0.1):
         super().__init__()
+        # 每个 head 都是一条独立的 MLP 投影路径。
         self.projs = nn.ModuleList([
             nn.Sequential(
                 nn.LayerNorm(in_dim),
@@ -44,10 +61,13 @@ class MultiheadGatedMLP(nn.Module):
         ])
         
     def forward(self, x):
+        # 输入通常形状类似 [1, batch, n_modal_tokens, in_dim]。
+        # 每个 head 输出一组 token，最后在 token 维度 dim=-2 上拼接。
         outs = [proj(x) for proj in self.projs]
         return torch.cat(outs, dim=-2)
     
     def orthogonality_loss(self):
+        """Encourage different MGM heads to learn different projections."""
         loss = 0.
         for i in range(len(self.projs)):
             for j in range(i+1, len(self.projs)):
@@ -58,9 +78,12 @@ class MultiheadGatedMLP(nn.Module):
     
 
 class CrossAttentionPooler(nn.Module):
+    """Use learnable query tokens to pool many MGM tokens into fewer CAP tokens."""
+
     def __init__(self, src_dim=192, cap_heads=8, dropout=0.1):
         super().__init__()
 
+        # queries 是可学习的“提问向量”，每个 query 会从输入 token 中汇总一个输出 token。
         self.queries = nn.Parameter(torch.randn(cap_heads, src_dim) * 1e-2)
         self.q_proj = nn.Linear(src_dim, src_dim, bias=False)
         self.mha = nn.MultiheadAttention(src_dim, cap_heads, kdim=src_dim, vdim=src_dim, dropout=dropout, batch_first=False)
@@ -75,6 +98,7 @@ class CrossAttentionPooler(nn.Module):
         )
 
     def forward(self, src):
+        # PyTorch MultiheadAttention 默认序列维在前，因此这里会做 transpose。
         src = src.squeeze(0)
         B, _, _ = src.shape
         src = self.k_norm(src)
@@ -89,6 +113,11 @@ class CrossAttentionPooler(nn.Module):
     
     
 class MoE(nn.Module):
+    """Mixture-of-Experts projector for multimodal embeddings.
+
+    MoE 与 MGM 的区别是：MGM 固定使用所有投影头，MoE 会通过 gate 给不同 expert 分配权重。
+    """
+
     def __init__(self, in_dim=768, out_dim=192, n_experts=8, top_k=4):
         super().__init__()
         self.n_experts = n_experts
@@ -106,6 +135,7 @@ class MoE(nn.Module):
         self.gate = nn.Linear(in_dim, n_experts)
 
     def forward(self, x):
+        # 这里取第一个模态 token 进入 gate；gate 负责决定每个 expert 的权重。
         x = x[0,:,0]
         # batch_size = x.size(0)
 
@@ -113,6 +143,7 @@ class MoE(nn.Module):
         gate_probs = F.softmax(gate_logits, dim=-1)
 
         if self.top_k < self.n_experts:
+            # top-k gating：只保留权重最高的几个 expert，其他 expert 权重置 0。
             topk_vals, topk_idx = torch.topk(gate_probs, self.top_k, dim=-1)
             mask = torch.zeros_like(gate_probs).scatter_(1, topk_idx, 1.0)
             gate_probs = gate_probs * mask
@@ -584,6 +615,7 @@ class PerFeatureTransformer(nn.Module):
             A dictionary of output tensors.
         """
         if image is not None:
+            # 训练/推理入口传来的 embedding 形状可能不同，这里统一成模型内部使用的布局。
             if image.dim() > 3:
                 image = torch.movedim(image, 0, 1) 
             else:
@@ -610,6 +642,7 @@ class PerFeatureTransformer(nn.Module):
             
         if y is None:
             # TODO: check dtype.
+            # 推理缓存模式下可能没有 y，这里创建一个空 y 占位。
             y = torch.zeros(
                 0,
                 batch_size,
@@ -628,6 +661,7 @@ class PerFeatureTransformer(nn.Module):
                 num_features_ = x[k].shape[2]
 
                 # pad to multiple of features_per_group
+                # Transformer 会按 features_per_group 把特征分组；不足一组的地方补 0。
                 missing_to_next = (
                     self.features_per_group - (num_features_ % self.features_per_group)
                 ) % self.features_per_group
@@ -650,6 +684,7 @@ class PerFeatureTransformer(nn.Module):
             # Splits up the input into subgroups
             # print("self.features_per_group", self.features_per_group)
             for k in x:
+                # 从 [seq, batch, feature] 改成 [batch, seq, group, feature_per_group]。
                 x[k] = einops.rearrange(
                     x[k],
                     "s b (f n) -> b s f n",
@@ -659,6 +694,7 @@ class PerFeatureTransformer(nn.Module):
             # We have to re-work categoricals based on the subgroup they fall into.
             # categorical_inds_to_use: list[list[int]] | None = None
             if categorical_inds is not None:
+                # 类别列下标也要从“全局特征下标”转换成“每个 group 内的局部下标”。
                 new_categorical_inds = []
                 n_subgroups = x["main"].shape[2]
 
@@ -715,6 +751,7 @@ class PerFeatureTransformer(nn.Module):
             y[k] = y[k].transpose(0, 1)  # b s 1 -> s b 1
 
         # making sure no label leakage ever happens
+        # single_eval_pos 之后是待预测样本，必须把 y 置为 NaN，防止答案泄漏给模型。
         y["main"][single_eval_pos_:] = torch.nan
 
         embedded_y = self.y_encoder(
@@ -1001,6 +1038,11 @@ class PerFeatureTransformer(nn.Module):
             layer.empty_trainset_representation_cache()
     
     def token_append(self, embedded_x, image) -> torch.Tensor:
+        """Append multimodal tokens to tabular feature tokens.
+
+        `embedded_x` 是表格 token，`image` 实际上可以是图像 embedding 或文本 embedding。
+        拼接后 token 数会增加，后续 Transformer 可以通过注意力同时看表格和多模态信息。
+        """
         correlation_matrix_cross = np.zeros((image.shape[-2], embedded_x.shape[-2]))
         # for i in range(image.shape[-2]):
         #     for j in range(embedded_x.shape[-2]):
@@ -1035,6 +1077,7 @@ class PerFeatureTransformer(nn.Module):
         # # plt.title('correlation matrix (average sample similarity)')
         # plt.savefig('correlation_matrix_self.png', bbox_inches='tight')
         
+        # dim=-2 是 token/feature 维度；不是 embedding 维度。
         embedded_x = torch.cat((embedded_x, image), dim=-2)
         return embedded_x
     

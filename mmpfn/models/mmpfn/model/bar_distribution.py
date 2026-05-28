@@ -1,6 +1,14 @@
 #  Copyright (c) Prior Labs GmbH 2025.
 
 # TODO: This module needs some tidying
+"""Continuous-target distribution used by TabPFN/MMPFN regression.
+
+回归模型并不是直接输出一个浮点数，而是输出落在多个区间 bucket 中的 logits。
+BarDistribution/FullSupportBarDistribution 负责：
+- 计算训练时的负对数似然损失。
+- 从 bucket 概率还原 mean/median/quantile 等连续预测。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -16,6 +24,8 @@ if TYPE_CHECKING:
 
 # TODO: Merge functionality from BarDistribution and FullSupportBarDistribution
 class BarDistribution(nn.Module):
+    """Distribution over finite-width numeric buckets."""
+
     def __init__(self, borders: torch.Tensor, *, ignore_nan_targets: bool = True):
         """Loss for a distribution over bars. The bars are defined by the borders.
         The loss is the negative log density of the distribution. The density is defined

@@ -1,4 +1,12 @@
-"""Common logic for TabPFN models."""
+"""Common logic for MMPFN classifier/regressor interfaces.
+
+初学者阅读提示：
+`classifier.py` 和 `regressor.py` 都需要做三件共同的事：
+1. 加载 checkpoint 并创建模型。
+2. 判断使用 CPU/GPU、是否使用混合精度。
+3. 根据 fit_mode 选择推理引擎。
+这个文件把这些重复逻辑集中起来。
+"""
 
 #  Copyright (c) Prior Labs GmbH 2025.
 
@@ -81,6 +89,7 @@ def initialize_mmpfn_model(
         bar_distribution: The BarDistribution for regression (`None` if classifier).
     """
     # Handle auto model_path
+    # 当前项目默认使用本地参数文件；因此这里把 download 关闭，避免运行时联网下载。
     download = False #True
     if isinstance(model_path, str) and model_path == "auto":
         model_path = None  # type: ignore
@@ -89,6 +98,7 @@ def initialize_mmpfn_model(
     if which == "classifier":
         # The classifier's bar distribution is not used;
         # pass check_bar_distribution_criterion=False
+        # 分类任务只需要 logits，不需要回归的 bar distribution。
         model, _, config_ = load_model_criterion_config(
             model_path=model_path,
             check_bar_distribution_criterion=False,
@@ -105,6 +115,7 @@ def initialize_mmpfn_model(
         bar_distribution = None
     else:
         # The regressor's bar distribution is required
+        # 回归任务用 bar distribution 把模型输出的离散 bucket 概率还原成连续值。
         model, bardist, config_ = load_model_criterion_config(
             model_path=model_path,
             check_bar_distribution_criterion=True,
@@ -147,6 +158,7 @@ def determine_precision(
             The byte size per element for the chosen precision.
     """
     if inference_precision in ["autocast", "auto"]:
+        # autocast 会让 PyTorch 自动在 FP16/FP32 间切换，通常 GPU 上更快且省显存。
         use_autocast_ = infer_fp16_inference_mode(
             device=device_,
             enable=True if (inference_precision == "autocast") else None,
@@ -210,6 +222,7 @@ def create_inference_engine(  # noqa: PLR0913
         | InferenceEngineCacheKV
     )
     if fit_mode == "low_memory":
+        # 最省内存：预测时才做预处理和 forward，速度较慢。
         engine = InferenceEngineOnDemand.prepare(
             X_train=X_train,
             y_train=y_train,
@@ -223,6 +236,7 @@ def create_inference_engine(  # noqa: PLR0913
             save_peak_mem=memory_saving_mode,
         )
     elif fit_mode == "fit_preprocessors":
+        # 折中模式：fit 阶段缓存预处理后的训练上下文，predict 时只处理测试样本并 forward。
         engine = InferenceEngineCachePreprocessing.prepare(
             X_train=X_train,
             y_train=y_train,
@@ -237,6 +251,7 @@ def create_inference_engine(  # noqa: PLR0913
             save_peak_mem=memory_saving_mode,
         )
     elif fit_mode == "fit_with_cache":
+        # 最高缓存模式：进一步缓存 Transformer 的 key/value，速度更快但显存/内存压力更高。
         engine = InferenceEngineCacheKV.prepare(
             X_train=X_train,
             y_train=y_train,

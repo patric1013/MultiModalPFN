@@ -1,3 +1,11 @@
+"""Loss-function adapters for MMPFN fine-tuning.
+
+模型 forward 统一输出 logits，但不同任务计算 loss 的方式不同：
+- 二分类：只取正类 logit，配合 BCEWithLogitsLoss。
+- 多分类：展平样本维度，配合 CrossEntropyLoss。
+- 回归：使用 TabPFN 的分桶连续分布 FullSupportBarDistribution。
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -28,13 +36,16 @@ def get_loss(*, task_type: TaskType, borders: torch.Tensor) -> _Loss:
     """
     match task_type:
         case TaskType.REGRESSION:
+            # 回归 checkpoint 把连续 y 建模成落在不同区间 bucket 的概率分布。
             loss = FullSupportBarDistribution(
                 borders=borders,
                 ignore_nan_targets=True,
             )
         case TaskType.BINARY_CLASSIFICATION:
+            # 二分类使用 logits 版本的 BCE，内部会做 sigmoid，数值更稳定。
             loss = torch.nn.BCEWithLogitsLoss()
         case TaskType.MULTICLASS_CLASSIFICATION:
+            # 多分类 CrossEntropyLoss 期望输入 logits 和整数类别标签。
             loss = torch.nn.CrossEntropyLoss()
         case _:
             raise ValueError(f"Loss for task type {task_type} not supported.")
@@ -72,12 +83,15 @@ def compute_loss(
     """
     match loss_fn:
         case torch.nn.modules.BCEWithLogitsLoss():
+            # 输出最后一维是类别 logits；二分类只需要正类 logit。
             logits = logits[:, :, 1]  # select positive class logits only
             target = target[:, :, 0]
         case torch.nn.modules.CrossEntropyLoss():
+            # CrossEntropyLoss 期望形状为 (N, C) 的 logits 和形状 (N,) 的类别编号。
             logits = logits.reshape(-1, logits.shape[-1])
             target = target.long().flatten()
         case _ if isinstance(loss_fn, FullSupportBarDistribution):
+            # 回归时保持序列/批次结构，由分桶分布对象自己计算每个目标的负对数似然。
             return loss_fn(logits=logits, y=target[:, :, 0]).mean()
         case _:
             raise ValueError(f"Loss of type {type(loss_fn)} not supported.")

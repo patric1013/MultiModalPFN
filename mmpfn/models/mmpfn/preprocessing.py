@@ -1,5 +1,9 @@
-"""Defines the preprocessing configurations that define the ensembling of
-different members.
+"""Defines preprocessing configurations for MMPFN ensembling.
+
+初学者阅读提示：
+MMPFN 一次预测通常不是只跑一个 forward，而是跑多个 ensemble member。
+每个 member 可以使用不同的特征顺序、不同的预处理方法、不同的类别顺序。
+这样做可以降低模型对“列顺序/预处理选择”的敏感性。
 """
 
 #  Copyright (c) Prior Labs GmbH 2025.
@@ -139,7 +143,10 @@ class PreprocessorConfig:
 
 
 def default_classifier_preprocessor_configs() -> list[PreprocessorConfig]:
-    """Default preprocessor configurations for classification."""
+    """Default preprocessor configurations for classification.
+
+    分类默认会组合一个 quantile 变换和一个尽量少处理的 numeric 版本。
+    """
     return [
         PreprocessorConfig(
             "quantile_uni_coarse",
@@ -157,7 +164,10 @@ def default_classifier_preprocessor_configs() -> list[PreprocessorConfig]:
 
 
 def default_regressor_preprocessor_configs() -> list[PreprocessorConfig]:
-    """Default preprocessor configurations for regression."""
+    """Default preprocessor configurations for regression.
+
+    回归默认更重视数值分布变换，例如 quantile/safepower。
+    """
     return [
         PreprocessorConfig(
             "quantile_uni",
@@ -177,6 +187,8 @@ def generate_index_permutations(
     random_state: int | np.random.Generator | None,
 ) -> list[npt.NDArray[np.int64]]:
     """Generate indices for subsampling from the data.
+
+    ensemble 中的每个成员可以看到不同的样本子集，相当于做 bagging。
 
     Args:
         n: Number of indices to generate.

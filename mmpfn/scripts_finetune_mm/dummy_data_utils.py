@@ -1,4 +1,10 @@
-"""Credit to Eddie Bergman for these functions."""
+"""Utilities for creating small synthetic datasets.
+
+这些函数主要用于快速测试 fine-tuning 流程是否能跑通。
+它们不读取真实数据，而是用 sklearn 生成小型分类/回归数据，并模拟类别列、缺失值等情况。
+
+Credit to Eddie Bergman for these functions.
+"""
 
 from __future__ import annotations
 
@@ -18,6 +24,7 @@ def toy_classification(
     n_classes: int = 2,
     seed: int = 42,
 ) -> tuple[pd.DataFrame, pd.Series]:
+    """Create a small classification table with optional categorical and NaN columns."""
     X, y = make_classification(
         n_samples=500,
         n_features=cols,
@@ -52,6 +59,7 @@ def toy_regression(
     cols: int = 20,
     seed: int = 42,
 ) -> tuple[pd.DataFrame, pd.Series]:
+    """Create a small regression table with optional categorical and NaN columns."""
     X, y = make_regression(  # type: ignore
         n_samples=500,
         n_features=cols,
@@ -83,7 +91,10 @@ def preprocess_dummy_data(
     seed,
     stratify,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series, list, list]:
-    """Preprocess dummy data for classification/regression."""
+    """Preprocess dummy data for classification/regression.
+
+    返回训练/测试拆分、类别列名称和类别列下标，形状与真实训练入口一致。
+    """
     categorical_features = X.select_dtypes(
         include=["category", "object"],
     ).columns.tolist()

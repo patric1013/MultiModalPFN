@@ -1,3 +1,9 @@
+"""CBIS-DDSM mammography dataset adapter for MMPFN experiments.
+
+这个数据集有 mass/calc 两类子任务，也可以选择 full/crop/ROI/all 等不同图像输入。
+处理后输出表格特征、DINO 图像 embedding 和 pathology 标签。
+"""
+
 import os
 import torch
 import numpy as np
@@ -15,6 +21,8 @@ from transformers import AutoModel
 
 
 class CBISDDSMDataset(Dataset):
+    """Load CBIS-DDSM metadata, selected mammography images and embeddings."""
+
     def __init__(self, data_path, data_name, kind, image_type):
         
         self.kind = kind  # mass calc
@@ -24,6 +32,7 @@ class CBISDDSMDataset(Dataset):
         self.df = pd.read_csv(os.path.join(data_path, data_name))
         # print(self.df[['image file path', 'cropped image file path', 'ROI mask file path']].isna().sum())
         
+        # mass 和 calc 原始 csv 字段不同，所以分别定义可用的类别/数值列。
         if self.kind == 'mass':
             self.cat_features = ['left or right breast', 'image view', 'abnormality id', 'mass shape', 'mass margins']
             self.num_features = ['breast_density', 'assessment', 'subtlety']
@@ -31,6 +40,7 @@ class CBISDDSMDataset(Dataset):
             self.cat_features = ['left or right breast', 'image view', 'abnormality id', 'calc type', 'calc distribution']
             self.num_features = ['breast density', 'assessment', 'subtlety']
             
+        # image_type 决定当前实验使用哪一种图像路径列。
         if self.image_type == 'full':
             self.image_features = ['image file path']
         elif self.image_type == 'crop':
@@ -43,6 +53,7 @@ class CBISDDSMDataset(Dataset):
         # col_unused = ['patient_id', 'abnormality type']
         self.target_col = 'pathology'
 
+        # 类别字段转整数，数值字段保持原值，二者拼接成表格输入。
         self.encoder = OrdinalEncoder()
         self.x = self.encoder.fit_transform(self.df[self.cat_features])
         self.x = pd.concat([pd.DataFrame(self.x, columns=self.cat_features), self.df[self.num_features]], axis=1).values
@@ -53,6 +64,7 @@ class CBISDDSMDataset(Dataset):
 
 
     def get_images(self, img_size=14*24): # image size must be a multiple of 14
+        """Read selected mammography images and normalize them to [0, 1]."""
                 
         self.images = []
         drop_index = []
@@ -63,6 +75,7 @@ class CBISDDSMDataset(Dataset):
                 image_path = os.path.join(self.data_path, 'jpeg', path.split('/')[-2])
                 if not os.path.exists(image_path):
                     print(f"Image {image_path} does not exist, skipping.")
+                    # 缺图样本会从 x/y 中同步删除，保证表格、图像、标签仍然对齐。
                     append = False
                     drop_index.append(i)
                     continue
@@ -84,6 +97,7 @@ class CBISDDSMDataset(Dataset):
         
         
     def get_embeddings(self, batch_size=16, mode='train'):
+        """Load cached DINO embeddings or compute them for train/test split."""
         
         model_name = 'dinov2'
         # model_name = 'dinov3'
@@ -110,6 +124,7 @@ class CBISDDSMDataset(Dataset):
             with torch.no_grad():
                 all_embeddings = []
                 for i in range(0, self.images.shape[0], batch_size):
+                    # 多图输入先展平成 [B*N, C, H, W]，编码后再恢复为 [B, N, hidden_dim]。
                     batch = self.images[i:i+batch_size].to("cuda", non_blocking=True) # Grab a batch of shape [B, N, H, W, C]
                     batch = batch.view(-1, *batch.shape[2:])  
                     if local_image:
@@ -131,6 +146,7 @@ class CBISDDSMDataset(Dataset):
         return len(self.df)
 
     def __getitem__(self, idx):
+        """Return one sample as (tabular_features, image_embedding, label)."""
         x = self.x[idx]
         image = self.embeddings[idx] if hasattr(self, 'embeddings') else None
         y = self.y[idx]

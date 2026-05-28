@@ -1,3 +1,11 @@
+"""Airbnb dataset adapter for MMPFN experiments.
+
+这个文件把 Airbnb 房源数据转换为多模态输入：
+- 表格特征：房源、房东、位置、价格相关字段。
+- 文本特征：name + summary + description 拼接后的描述。
+- 标签：把连续价格按分位数切成 10 个分类桶。
+"""
+
 import os
 import torch
 import numpy as np
@@ -16,6 +24,8 @@ from mmpfn.models.dino_v2.models.vision_transformer import vit_base
 
 
 class AirbnbDataset(Dataset):
+    """Load and preprocess Airbnb listing data."""
+
     def __init__(self, data_path):
         
         self.data_path = data_path
@@ -29,6 +39,7 @@ class AirbnbDataset(Dataset):
         df = pd.read_csv(os.path.join(data_path, FILENAME))
         
         # target binning
+        # 原始 price 是连续值；这里按十分位数切成 10 个类别，用分类模型处理。
         bin_edges = np.quantile(df['price'], q = np.arange(N_CLASSES+1)/10)
         bin_edges[0] = 0 # start at 0
         labels = np.arange(N_CLASSES)
@@ -40,6 +51,7 @@ class AirbnbDataset(Dataset):
         df.loc[df.summary.isnull(),'summary']= '' # replace NaN summary with ''
         df.loc[df.description.isnull(),'description']= '' # replace NaN description with ''
         df[text_features] = df['name'] + ' ' + df['summary']+ ' ' + df['description']
+        # 从日期字符串中抽取年份，避免模型直接处理复杂日期格式。
         df['host_since_year'] = df['host_since'].str.extract('.*(\d{4})', expand = False) # feature extraction
         df['last_review_year'] = df['last_review'].str.extract('.*(\d{4})', expand = False)
         df['host_response_rate'] = df['host_response_rate'].str.replace('%','')
@@ -51,6 +63,7 @@ class AirbnbDataset(Dataset):
         self.text = df[[text_features]]
         df = df.drop(columns=['Y', text_features])
 
+        # 类别特征编码为整数，随后与数值特征拼接成最终表格矩阵。
         ordianl_encoder = OrdinalEncoder()
         self.x = ordianl_encoder.fit_transform(df[self.cat_features])
         self.x = pd.concat([pd.DataFrame(self.x, columns=self.cat_features), df[num_features]], axis=1).values
@@ -58,6 +71,7 @@ class AirbnbDataset(Dataset):
         
         
     def get_embeddings(self, save=True):
+        """Load cached text embeddings or compute them with a transformer encoder."""
         
         path = f'embeddings/airbnb/airbnb.pt'
 
@@ -87,6 +101,7 @@ class AirbnbDataset(Dataset):
                 for _, texts in tqdm(self.text.iterrows()):
                     last_hidden_states = []
                     for text in texts:
+                        # 每条房源只有一个拼接后的文本字段，输出形状最终约为 [样本数, 1, hidden_dim]。
                         inputs = tokenizer(text, return_tensors='pt', truncation=True, max_length=512)
                         inputs = {key: value.to('cuda') for key, value in inputs.items()}
                         outputs = text_encoder(**inputs)
@@ -106,6 +121,7 @@ class AirbnbDataset(Dataset):
         return len(self.x)
 
     def __getitem__(self, idx):
+        """Return one sample as (tabular_features, text_embedding, label)."""
         x = self.x[idx]
         image = self.embeddings[idx//self.batch_size] if hasattr(self, 'embeddings') else None
         y = self.y[idx]

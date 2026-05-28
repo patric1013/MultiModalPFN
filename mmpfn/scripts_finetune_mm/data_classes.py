@@ -1,3 +1,9 @@
+"""Small dataclasses used by the MMPFN fine-tuning loop.
+
+这些类只是“装数据的容器”，不负责训练模型。
+把训练结果和训练配置单独封装起来，可以让主循环里的代码更容易读。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,7 +16,12 @@ if TYPE_CHECKING:
 
 @dataclass
 class FineTuneStepResults:
-    """Dataclass to store the results of a fine-tuning step."""
+    """Dataclass to store the results of one fine-tuning step.
+
+    初学者阅读提示：
+    一次 step 会得到训练损失、梯度范数、验证集状态等信息。
+    这些值随后会显示在 tqdm 进度条里，也会用于判断是否保存 checkpoint。
+    """
 
     # Minimal step results
     training_loss: float
@@ -45,6 +56,7 @@ class FineTuneStepResults:
         patience_left: int,
         validation_loss: float,
     ) -> FineTuneStepResults:
+        """Attach validation/early-stopping state that is known only after the step."""
         self.step_index = step_index
         self.best_validation_loss = best_validation_loss
         self.best_validation_score = best_validation_score
@@ -53,6 +65,7 @@ class FineTuneStepResults:
         return self
 
     def to_results_dict(self) -> dict:
+        """Return a compact dictionary for progress-bar display."""
         return {
             "Best Val. Loss": self.best_validation_loss,
             "Best Val. Score": self.best_validation_score,
@@ -66,7 +79,10 @@ class FineTuneStepResults:
 
 @dataclass
 class FineTuneSetup:
-    """Configuration for fine-tuning a model."""
+    """Configuration objects created before the fine-tuning loop starts.
+
+    它把 optimizer、loss、batch_size、早停器等集中在一起，方便主循环传递。
+    """
 
     optimizer: Optimizer
     """The optimizer object."""
